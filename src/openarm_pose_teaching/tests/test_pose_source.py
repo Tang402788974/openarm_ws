@@ -4,59 +4,84 @@ import pytest
 
 from openarm_pose_teaching.pose_source import (
     FilePoseSource,
-    is_frame_stale,
+    is_live_frame_allowed,
     parse_pose_frame,
+    sign_frame,
+    validate_execution_config,
 )
 
 
-def metric_frame(seq=1):
+def preview_frame(seq=1):
     return {
         "type": "pose_frame",
         "seq": seq,
+        "ts": 100.0,
         "tracking_valid": True,
-        "metric_source": "astra_depth",
-        "control_allowed": True,
+        "metric_source": "normalized_landmarks",
+        "control_allowed": False,
         "points_base_m": {
-            "shoulder": [0.0, -0.06, 0.5],
+            "shoulder": [0.0, -0.0625, 0.5],
             "elbow": [0.0, -0.25, 0.35],
             "wrist": [0.15, -0.4, 0.25],
         },
     }
 
 
-def test_parse_pose_frame_accepts_metric_points():
-    data = metric_frame()
-    frame = parse_pose_frame(json.dumps(data))
-
-    assert frame.sequence == 1
-    assert frame.points["wrist"] == [0.15, -0.4, 0.25]
-    assert frame.control_allowed is True
-    assert frame.metric_source == "astra_depth"
-
-
-def test_parse_pose_frame_rejects_invalid_tracking():
-    data = metric_frame()
-    data["tracking_valid"] = False
-
-    with pytest.raises(ValueError, match="tracking_valid"):
-        parse_pose_frame(json.dumps(data))
-
-
-def test_file_source_skips_metadata_and_reads_frames(tmp_path):
-    path = tmp_path / "frames.jsonl"
+def test_file_source_consumes_windows_preview_jsonl(tmp_path):
+    path = tmp_path / "preview.jsonl"
     path.write_text(
         json.dumps({"type": "session_meta"}) + "\n"
-        + json.dumps(metric_frame(8)) + "\n",
+        + json.dumps(preview_frame()) + "\n"
+        + json.dumps({"type": "metadata"}) + "\n",
         encoding="utf-8",
     )
     source = FilePoseSource(path)
 
     frame = source.next_frame()
 
-    assert frame.sequence == 8
+    assert frame.sequence == 1
+    assert frame.metric_source == "normalized_landmarks"
+    assert frame.control_allowed is False
     assert source.next_frame() is None
 
 
-def test_is_frame_stale_uses_receiver_clock():
-    assert is_frame_stale(last_received=10.0, now=10.49, timeout=0.5) is False
-    assert is_frame_stale(last_received=10.0, now=10.51, timeout=0.5) is True
+def test_windows_preview_frame_cannot_enable_live_control():
+    frame = parse_pose_frame(json.dumps(preview_frame()), auth_secret="secret")
+
+    assert is_live_frame_allowed(frame) is False
+
+
+def test_live_requires_authenticated_astra_depth_frame():
+    data = preview_frame()
+    data["metric_source"] = "astra_depth"
+    data["control_allowed"] = True
+    signed = sign_frame(data, "secret")
+    frame = parse_pose_frame(json.dumps(signed), auth_secret="secret", require_auth=True)
+
+    assert is_live_frame_allowed(frame) is True
+
+
+def test_live_rejects_unsigned_or_unauthorized_frames():
+    data = preview_frame()
+    data["metric_source"] = "astra_depth"
+    data["control_allowed"] = True
+
+    with pytest.raises(ValueError, match="帧认证失败"):
+        parse_pose_frame(json.dumps(data), auth_secret="secret", require_auth=True)
+
+    with pytest.raises(ValueError, match="帧认证失败"):
+        parse_pose_frame(
+            json.dumps(sign_frame(data, "other")),
+            auth_secret="secret",
+            require_auth=True,
+        )
+
+
+def test_fake_execution_mode_is_rejected_to_prevent_real_controller_motion():
+    with pytest.raises(ValueError, match="preview、simulation 或 live"):
+        validate_execution_config("fake", "file", None)
+
+
+@pytest.mark.parametrize("input_mode", ["file", "tcp"])
+def test_preview_execution_mode_allows_offline_and_live_stream_preview(input_mode):
+    validate_execution_config("preview", input_mode, None)

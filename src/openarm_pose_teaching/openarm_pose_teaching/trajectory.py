@@ -16,6 +16,15 @@ def limit_joint_step(current, target, max_delta):
     return current + np.clip(target - current, -max_delta, max_delta)
 
 
+def extract_joint_positions(required_names, names, positions):
+    """按名字提取完整、有限的关节状态；不完整时返回 None。"""
+    values = dict(zip(names, positions))
+    if any(name not in values for name in required_names):
+        return None
+    result = np.asarray([values[name] for name in required_names], dtype=float)
+    return result if np.isfinite(result).all() else None
+
+
 def _duration(seconds):
     """把浮点秒转换成 ROS Duration 字段。"""
     seconds = float(seconds)

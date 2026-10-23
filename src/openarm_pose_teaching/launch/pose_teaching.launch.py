@@ -11,7 +11,7 @@ def generate_launch_description():
         DeclareLaunchArgument("input_path", default_value=""),
         DeclareLaunchArgument("tcp_host", default_value="127.0.0.1"),
         DeclareLaunchArgument("tcp_port", default_value="8767"),
-        DeclareLaunchArgument("live", default_value="false"),
+        DeclareLaunchArgument("execution_mode", default_value="preview"),
         Node(
             package="openarm_pose_teaching",
             executable="pose_teaching_node",
@@ -22,7 +22,7 @@ def generate_launch_description():
                 "input_path": LaunchConfiguration("input_path"),
                 "tcp_host": LaunchConfiguration("tcp_host"),
                 "tcp_port": LaunchConfiguration("tcp_port"),
-                "live": LaunchConfiguration("live"),
+                "execution_mode": LaunchConfiguration("execution_mode"),
             }],
         ),
     ])

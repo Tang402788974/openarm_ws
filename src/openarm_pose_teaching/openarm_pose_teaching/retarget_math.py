@@ -132,6 +132,51 @@ class SerialChain:
                 return transform[:3, 3].copy()
         return transform[:3, 3].copy()
 
+    def position_jacobian(self, joints, link_names):
+        """返回指定 link 原点位置对活动关节的解析 Jacobian。"""
+        values = np.asarray(joints, dtype=float)
+        if values.shape != (len(self.active_joints),) or not np.isfinite(values).all():
+            raise ValueError(f"joints 必须是 {len(self.active_joints)} 个有限数值")
+        names = tuple(link_names)
+        transforms = self._forward_transforms(values)
+        positions = {
+            joint.child: transform[:3, 3]
+            for joint, transform in zip(self.joints, transforms)
+        }
+        if any(name not in positions for name in names):
+            raise ValueError("link_names 中存在不在串联链里的 link")
+
+        joint_positions = []
+        joint_axes = []
+        transform = np.eye(4, dtype=float)
+        active_index = 0
+        for joint in self.joints:
+            transform = transform @ joint.origin
+            if joint.active:
+                joint_positions.append(transform[:3, 3].copy())
+                axis = transform[:3, :3] @ (joint.axis / np.linalg.norm(joint.axis))
+                joint_axes.append(axis)
+                rotation = np.eye(4, dtype=float)
+                rotation[:3, :3] = _axis_angle(joint.axis, values[active_index])
+                transform = transform @ rotation
+                active_index += 1
+
+        jacobian = np.zeros((3 * len(names), len(self.active_joints)), dtype=float)
+        joint_child_positions = {joint.child: index for index, joint in enumerate(self.joints)}
+        for row, name in enumerate(names):
+            target = positions[name]
+            target_joint_position = joint_child_positions[name]
+            for index, (joint_position, joint_axis) in enumerate(zip(joint_positions, joint_axes)):
+                active_joint = self.active_joints[index]
+                active_joint_position = joint_child_positions[active_joint.child]
+                if active_joint_position > target_joint_position:
+                    continue
+                jacobian[row * 3 : row * 3 + 3, index] = np.cross(
+                    joint_axis,
+                    target - joint_position,
+                )
+        return jacobian
+
     def _forward_transforms(self, joints):
         """按 URDF 顺序计算每个 child link 的齐次变换。"""
         values = np.asarray(joints, dtype=float)
@@ -196,16 +241,7 @@ def solve_position_targets(
         if error_norm <= position_tolerance:
             return IKResult(joints, True, iteration - 1, error_norm)
 
-        jacobian = np.zeros((len(error), len(joints)), dtype=float)
-        for index in range(len(joints)):
-            delta = 1e-5
-            plus = joints.copy()
-            minus = joints.copy()
-            plus[index] += delta
-            minus[index] -= delta
-            plus_current, _ = _target_vector(chain, plus, targets)
-            minus_current, _ = _target_vector(chain, minus, targets)
-            jacobian[:, index] = (plus_current - minus_current) / (2.0 * delta)
+        jacobian = chain.position_jacobian(joints, [name for name, _ in targets])
 
         regularized = jacobian @ jacobian.T + (damping * damping) * np.eye(len(error))
         delta_joints = jacobian.T @ np.linalg.solve(regularized, error)
@@ -228,7 +264,7 @@ def solve_position_ik(chain, target_position, initial_joints, **kwargs):
     )
 
 
-def retarget_arm_points(points, robot_shoulder, scale=1.0):
+def retarget_arm_points(points, robot_shoulder, scale=1.0, *, segment_lengths=None):
     """以机器人肩部为锚点，按人体姿态方向生成肘部和腕部目标。"""
     shoulder = np.asarray(points["shoulder"], dtype=float)
     elbow = np.asarray(points["elbow"], dtype=float)
@@ -238,7 +274,36 @@ def retarget_arm_points(points, robot_shoulder, scale=1.0):
         raise ValueError("姿态点必须是有限三维坐标")
     if not np.isfinite(scale) or scale <= 0:
         raise ValueError("scale 必须是正数")
+    if segment_lengths is not None:
+        if scale != 1.0:
+            raise ValueError("按机械臂骨长重定向时 scale 必须为 1.0")
+        lengths = np.asarray(segment_lengths, dtype=float)
+        if lengths.shape != (2,) or not np.isfinite(lengths).all() or np.any(lengths <= 0):
+            raise ValueError("segment_lengths 必须是两个正数")
+        upper, lower = elbow - shoulder, wrist - elbow
+        norms = np.array([np.linalg.norm(upper), np.linalg.norm(lower)])
+        if np.any(norms < 1e-8):
+            raise ValueError("人体臂段不能为零长度")
+        elbow = shoulder + upper * lengths[0] / norms[0]
+        wrist = elbow + lower * lengths[1] / norms[1]
     return {
         "elbow": anchor + scale * (elbow - shoulder),
         "wrist": anchor + scale * (wrist - shoulder),
     }
+
+
+def solve_arm_targets(chain, targets, initial_joints, **kwargs):
+    """Try the measured pose first; escape OpenArm's straight-arm singularity."""
+    best = solve_position_targets(chain, targets, initial_joints, **kwargs)
+    if best.converged or len(chain.active_joints) != 7:
+        return best
+    for twist in (-1.4, 1.4):
+        seed = np.asarray(initial_joints, dtype=float).copy()
+        seed[:4] = [.2, .2, twist, .5]
+        seed = np.clip(seed, chain.lower_limits, chain.upper_limits)
+        result = solve_position_targets(chain, targets, seed, **kwargs)
+        if result.position_error_m < best.position_error_m:
+            best = result
+        if best.converged:
+            break
+    return best

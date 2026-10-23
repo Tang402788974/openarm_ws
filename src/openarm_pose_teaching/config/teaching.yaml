@@ -6,11 +6,12 @@
     tcp_port: 8767
     urdf_path: /home/lylaff/openarm_ws/src/openarm_description/config/openarm_v20_right_arm.urdf
     base_link: openarm_right_base_link
-    elbow_link: openarm_right_link3
+    shoulder_link: openarm_right_link2
+    elbow_link: openarm_right_link4
     tip_link: openarm_right_link7
     scale: 1.0
     max_joint_delta: 0.08
     trajectory_duration: 0.25
     stale_timeout: 0.5
     rate_hz: 20.0
-    live: false
+    execution_mode: preview
