@@ -32,6 +32,21 @@ ros2 launch openarm_bringup openarm.right_arm.launch.py use_fake_hardware:=true 
 
 真机启动前先根据 CAN 适配器和电机要求确认接口、波特率、CAN-FD 参数及急停措施。当前示例使用 `can0`、CAN-FD：
 
+### 安装 OpenArm CAN 工具
+
+```bash
+sudo apt install -y software-properties-common
+sudo add-apt-repository -y ppa:openarm/main
+sudo apt update
+sudo apt install -y libopenarm-can-dev openarm-can-utils
+```
+
+其中 `openarm-can-utils` 包含 OpenArm 的 CAN 配置和诊断工具，`libopenarm-can-dev` 提供 CAN 库开发文件。通用的 `candump`、`cansend` 等工具另外安装：
+
+```bash
+sudo apt install -y can-utils
+```
+
 ```bash
 ros2 launch openarm_bringup openarm.right_arm.launch.py \
   use_fake_hardware:=false can_interface:=can0 can_fd:=true
@@ -53,8 +68,8 @@ sudo ip link set can0 type can \
   restart-ms 0
 sudo ip link set can0 up
 
-# 若已安装 openarm-can-cli，可扫描总线上的电机
-openarm-can-cli -i can0 discover
+# 查看 SocketCAN 接口状态（确认已启用 CAN-FD 和目标波特率）
+ip -details link show can0
 ```
 
 首次连接或调整控制参数时，请卸除机械臂负载、保持急停可触达，并先验证电机顺序、运动方向和限位；确认无误后再进行动作测试。
