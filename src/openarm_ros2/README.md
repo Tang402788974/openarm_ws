@@ -38,13 +38,17 @@ ros2 launch openarm_bringup openarm.right_arm.launch.py use_fake_hardware:=true 
 sudo apt install -y software-properties-common
 sudo add-apt-repository -y ppa:openarm/main
 sudo apt update
-sudo apt install -y libopenarm-can-dev openarm-can-utils
+sudo apt install -y \
+  can-utils \
+  iproute2 \
+  libopenarm-can-dev \
+  openarm-can-utils
 ```
 
-其中 `openarm-can-utils` 包含 OpenArm 的 CAN 配置和诊断工具，`libopenarm-can-dev` 提供 CAN 库开发文件。通用的 `candump`、`cansend` 等工具另外安装：
+`openarm-can-utils` 提供 `openarm-can-cli`；`can-utils` 提供 `candump`、`cansend` 等通用工具。
 
 ```bash
-sudo apt install -y can-utils
+openarm-can-cli -i can0 discover
 ```
 
 ```bash
@@ -57,7 +61,10 @@ ros2 launch openarm_bringup openarm.right_arm.launch.py \
 以下参数适用于 DM-USB2CANFD 示例配置：仲裁段 1 Mbit/s、数据段 5 Mbit/s、采样点 0.75、`dsjw` 为 2。请先确认适配器和电机支持这些参数，再执行：
 
 ```bash
+# 先关闭 can0
 sudo ip link set can0 down
+
+# 设置 CAN FD 参数
 sudo ip link set can0 type can \
   bitrate 1000000 \
   sample-point 0.75 \
@@ -66,10 +73,14 @@ sudo ip link set can0 type can \
   dsjw 2 \
   fd on \
   restart-ms 0
+
+# 启用 can0
 sudo ip link set can0 up
 
-# 查看 SocketCAN 接口状态（确认已启用 CAN-FD 和目标波特率）
-ip -details link show can0
+# 扫描总线上所有 OpenArm 电机（确认通信正常）
+openarm-can-cli -i can0 discover
 ```
+
+参数说明：`sample-point 0.75` 和 `dsample-point 0.75` 分别设置仲裁段和数据段的采样点；`dsjw 2` 设置数据段同步跳转宽度；`restart-ms 0` 禁止总线异常后自动重启。只有确认适配器和电机支持 1 Mbit/s / 5 Mbit/s CAN-FD 配置后再使用。
 
 首次连接或调整控制参数时，请卸除机械臂负载、保持急停可触达，并先验证电机顺序、运动方向和限位；确认无误后再进行动作测试。
