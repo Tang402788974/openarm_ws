@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="openarm_v20_right_arm">
+
+  <xacro:include filename="$(find openarm_description)/assets/robot/openarm_v2.0/urdf/utils/openarm_v20_robot.xacro" />
+  <xacro:include filename="$(find openarm_description)/assets/robot/openarm_v2.0/urdf/ros2_control/openarm.ros2_control.xacro" />
+
+  <xacro:arg name="robot_preset" default="right_arm" />
+  <xacro:arg name="use_fake_hardware" default="false" />
+  <xacro:arg name="can_interface" default="can0" />
+  <xacro:arg name="can_fd" default="true" />
+
+  <xacro:property name="robot_root" value="$(find openarm_description)/assets/robot/openarm_v2.0" />
+  <xacro:property name="config_root" value="${robot_root + '/config'}" />
+  <xacro:property name="robot_preset_cfg" value="${xacro.load_yaml(config_root + '/robot_presets/' + '$(arg robot_preset)' + '.yaml')}" />
+
+  <xacro:openarm_v20_robot
+    config_root="${config_root}"
+    robot_preset="${robot_preset_cfg}"
+    collapse_internal_empty_links="true"
+    emit_grasp_frame="false" />
+
+  <xacro:property name="gains_file" value="${config_root}/arm/control/control_gains.yaml" />
+  <xacro:property name="gains_dict" value="${xacro.load_yaml(gains_file)}" />
+
+  <xacro:openarm_arm_ros2_control
+    arm_type="v20"
+    control_gains="${gains_dict}"
+    can_interface="$(arg can_interface)"
+    use_fake_hardware="$(arg use_fake_hardware)"
+    hand="false"
+    arm_prefix="right_"
+    can_fd="$(arg can_fd)"
+    ee_type="none" />
+
+</robot>
