@@ -157,15 +157,18 @@ def generate_launch_description():
             DeclareLaunchArgument(
                 'description_file', default_value='openarm_v20_right_arm.urdf.xacro'
             ),
+
             DeclareLaunchArgument('robot_preset', default_value='right_arm'),
-            DeclareLaunchArgument('use_fake_hardware', default_value='false'),
+            DeclareLaunchArgument('use_fake_hardware', default_value='true'),
             DeclareLaunchArgument('can_interface', default_value='can0'),
             DeclareLaunchArgument('can_fd', default_value='true'),
+
             DeclareLaunchArgument(
                 'action_model_file',
                 default_value='',
                 description='Optional JSON file containing the action templates.',
             ),
+            
             OpaqueFunction(
                 function=start_nodes,
                 args=[
