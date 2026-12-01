@@ -96,20 +96,24 @@ def spawn_controller(context: LaunchContext):
         )
     ]
 
-    if context.perform_substitution(LaunchConfiguration('use_fake_hardware')).lower() in (
-        'true',
-        '1',
-    ):
+    action_model_file = context.perform_substitution(
+        LaunchConfiguration('action_model_file')
+    )
+    if action_model_file:
+        action_player_arguments = [action_model_file, '--clip-to-urdf-limits']
+        use_fake_hardware = context.perform_substitution(
+            LaunchConfiguration('use_fake_hardware')
+        ).lower() in ('true', '1')
+        if not use_fake_hardware:
+            action_player_arguments.extend(['--playback-time-scale', '15'])
+
         actions.append(
             Node(
                 package='openarm_bringup',
                 executable='play_action_templates.py',
                 name='action_template_player',
                 output='screen',
-                arguments=[
-                    context.perform_substitution(LaunchConfiguration('action_model_file')),
-                    '--clip-to-urdf-limits',
-                ],
+                arguments=action_player_arguments,
             )
         )
 
@@ -119,6 +123,7 @@ def spawn_controller(context: LaunchContext):
 def generate_launch_description():
     description_package = LaunchConfiguration('description_package')
     description_file = LaunchConfiguration('description_file')
+
     robot_preset = LaunchConfiguration('robot_preset')
     use_fake_hardware = LaunchConfiguration('use_fake_hardware')
     can_interface = LaunchConfiguration('can_interface')
@@ -168,7 +173,7 @@ def generate_launch_description():
                 default_value='',
                 description='Optional JSON file containing the action templates.',
             ),
-            
+
             OpaqueFunction(
                 function=start_nodes,
                 args=[

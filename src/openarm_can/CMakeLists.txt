@@ -133,6 +133,7 @@ install(
            setup/openarm-can-configure-socketcan-4-arms
            setup/openarm-can-set-zero
            setup/openarm-can-zero-position-calibration
+           setup/openarm-can-zero-position-calibration-7motor
   DESTINATION ${CMAKE_INSTALL_BINDIR})
 
 # Add tests

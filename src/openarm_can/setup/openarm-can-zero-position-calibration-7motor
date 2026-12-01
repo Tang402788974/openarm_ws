@@ -1,0 +1,272 @@
+#!/usr/bin/env python3
+"""Zero-position calibration for the seven OpenArm arm joints."""
+
+import argparse
+from enum import IntEnum
+import math
+import time
+
+import numpy as np
+import openarm_can as oa
+
+
+class JointID(IntEnum):
+    """Arm motor indices in OpenArm CAN order."""
+
+    J1 = 0
+    J2 = 1
+    J3 = 2
+    J4 = 3
+    J5 = 4
+    J6 = 5
+    J7 = 6
+
+
+MECH_LIM_V1 = {
+    JointID.J1: (np.deg2rad(-80), np.deg2rad(200)),
+    JointID.J2: (np.deg2rad(-100), np.deg2rad(100)),
+    JointID.J3: (np.deg2rad(-90), np.deg2rad(90)),
+    JointID.J4: (np.deg2rad(0), np.deg2rad(140)),
+    JointID.J5: (np.deg2rad(-90), np.deg2rad(90)),
+    JointID.J6: (np.deg2rad(-45), np.deg2rad(45)),
+    JointID.J7: (np.deg2rad(-90), np.deg2rad(90)),
+}
+MECH_LIM_V2_RIGHT = dict(MECH_LIM_V1)
+JOINT_SIGN = {
+    JointID.J1: -1.0,
+    JointID.J2: -1.0,
+    JointID.J3: 1.0,
+    JointID.J4: 1.0,
+    JointID.J5: 1.0,
+    JointID.J6: 1.0,
+    JointID.J7: 1.0,
+}
+MOTOR_TYPES = [
+    oa.MotorType.DM8009,
+    oa.MotorType.DM8009,
+    oa.MotorType.DM4340,
+    oa.MotorType.DM4340,
+    oa.MotorType.DM4310,
+    oa.MotorType.DM4310,
+    oa.MotorType.DM4310,
+]
+SEND_IDS = list(range(1, 8))
+RECV_IDS = list(range(0x11, 0x18))
+MASTER_ID_RID = 7
+LIMIT_SEARCH_TIMEOUT_SECONDS = 20.0
+LIMIT_SEARCH_MARGIN_RAD = np.deg2rad(5)
+J4_FOLD_MARGIN = np.deg2rad(5)
+
+
+def connect_arm(canport):
+    """Connect only the seven right-arm motors."""
+    openarm = oa.OpenArm(canport, True)
+    openarm.init_arm_motors(MOTOR_TYPES, SEND_IDS, RECV_IDS)
+    return openarm
+
+
+def verify_arm_motors(openarm, arm):
+    """Confirm each motor reports the expected Master ID."""
+    openarm.set_callback_mode_all(oa.CallbackMode.PARAM)
+    missing_ids = SEND_IDS
+    for _ in range(5):
+        openarm.query_param_all(MASTER_ID_RID)
+        time.sleep(0.035)
+        openarm.recv_all(20000)
+        motors = arm.get_motors()
+        missing_ids = [
+            send_id
+            for send_id, motor in zip(SEND_IDS, motors)
+            if not math.isfinite(motor.get_param(MASTER_ID_RID))
+            or int(motor.get_param(MASTER_ID_RID)) != send_id + 0x10
+        ]
+        if not missing_ids:
+            break
+
+    if missing_ids:
+        send_id = missing_ids[0]
+        expected_id = send_id + 0x10
+        raise RuntimeError(
+            f'J{send_id} did not report Master ID {expected_id:#04x}'
+        )
+
+    openarm.set_callback_mode_all(oa.CallbackMode.STATE)
+
+
+def interpolate(openarm, arm, joint_id, delta_rad,
+                kp=52.0, kd=1.5, interp_time=2.0):
+    """Move one joint linearly by a relative angle."""
+    index = int(joint_id)
+    q_start = arm.get_motors()[index].get_position()
+    q_end = q_start + float(delta_rad)
+    steps = max(1, math.ceil(interp_time / 0.01))
+    step_time = interp_time / steps
+
+    for step in range(steps + 1):
+        alpha = step / steps
+        position = q_start + (q_end - q_start) * alpha
+        arm.mit_control_one(index, oa.MITParam(kp, kd, position, 0.0, 0.0))
+        openarm.recv_all()
+        time.sleep(step_time)
+
+
+def bump_to_limit(openarm, arm, joint_id, mech_limits, step_deg=0.2,
+                  kp=45.0, kd=1.2, max_search_seconds=LIMIT_SEARCH_TIMEOUT_SECONDS):
+    """Search one mechanical stop with elapsed-time and travel limits."""
+    index = int(joint_id)
+    motor = arm.get_motors()[index]
+    q_start = motor.get_position()
+    q_target = q_start
+    step_rad = np.deg2rad(step_deg)
+    lower_limit, upper_limit = mech_limits[joint_id]
+    remaining_to_stop = (
+        upper_limit - q_start if step_deg > 0 else q_start - lower_limit
+    )
+    max_travel = max(0.0, remaining_to_stop) + LIMIT_SEARCH_MARGIN_RAD
+    started = time.monotonic()
+    velocity_threshold = 0.0125 if joint_id == JointID.J1 else 0.1
+    torque_threshold = 5.0 if joint_id == JointID.J1 else 2.0
+
+    while time.monotonic() - started <= max_search_seconds:
+        q_target += step_rad
+        if abs(q_target - q_start) > max_travel:
+            break
+
+        arm.mit_control_one(
+            index, oa.MITParam(kp, kd, q_target, 0.0, 0.0)
+        )
+        openarm.recv_all()
+        time.sleep(0.005)
+
+        motor = arm.get_motors()[index]
+        if (abs(motor.get_velocity()) < velocity_threshold
+                and abs(motor.get_torque()) > torque_threshold):
+            delta = motor.get_position() - q_start
+            print(f'[INFO] J{joint_id + 1} stop at {delta:.4f} rad')
+            return float(delta)
+
+    raise TimeoutError(
+        f'J{joint_id + 1} limit search timed out or exceeded travel'
+    )
+
+
+def j4_fold_delta(mech_limits):
+    """Fold J4 five degrees short of its far stop for the J1 search."""
+    return mech_limits[JointID.J4][1] - np.pi / 2.0 - J4_FOLD_MARGIN
+
+
+def run_right_sequence(openarm, arm, mech_limits):
+    """Run the seven-motor right-arm limit calibration sequence."""
+    deltas = {}
+
+    deltas[JointID.J4] = bump_to_limit(
+        openarm, arm, JointID.J4, mech_limits, step_deg=-0.2
+    )
+    time.sleep(0.5)
+    interpolate(openarm, arm, JointID.J2, np.deg2rad(5), interp_time=0.4)
+    time.sleep(0.5)
+    deltas[JointID.J3] = bump_to_limit(openarm, arm, JointID.J3, mech_limits)
+    time.sleep(0.5)
+    interpolate(openarm, arm, JointID.J3, -mech_limits[JointID.J3][1],
+                interp_time=1.0)
+    time.sleep(0.5)
+    interpolate(openarm, arm, JointID.J2, -np.deg2rad(5), interp_time=0.4)
+    time.sleep(0.5)
+    interpolate(openarm, arm, JointID.J4, np.pi / 2.0)
+    time.sleep(0.5)
+
+    deltas[JointID.J5] = bump_to_limit(openarm, arm, JointID.J5, mech_limits)
+    time.sleep(0.5)
+    interpolate(openarm, arm, JointID.J5, -mech_limits[JointID.J5][1])
+    time.sleep(0.5)
+    deltas[JointID.J6] = bump_to_limit(openarm, arm, JointID.J6, mech_limits)
+    time.sleep(0.5)
+    interpolate(openarm, arm, JointID.J6, -mech_limits[JointID.J6][1])
+    time.sleep(0.5)
+    deltas[JointID.J7] = bump_to_limit(openarm, arm, JointID.J7, mech_limits)
+    time.sleep(0.5)
+    interpolate(openarm, arm, JointID.J7, -mech_limits[JointID.J7][1])
+    time.sleep(0.5)
+
+    deltas[JointID.J2] = bump_to_limit(
+        openarm, arm, JointID.J2, mech_limits, step_deg=-0.2
+    )
+    time.sleep(0.5)
+    interpolate(openarm, arm, JointID.J2, np.deg2rad(10),
+                interp_time=0.9, kp=280, kd=2.0)
+    time.sleep(0.5)
+
+    j4_fold = j4_fold_delta(mech_limits)
+    interpolate(openarm, arm, JointID.J4, j4_fold)
+    time.sleep(0.5)
+    deltas[JointID.J1] = bump_to_limit(
+        openarm, arm, JointID.J1, mech_limits, step_deg=-0.2, kp=280, kd=2.1
+    )
+    time.sleep(0.5)
+    interpolate(openarm, arm, JointID.J1, np.deg2rad(80))
+    time.sleep(0.5)
+    interpolate(openarm, arm, JointID.J4, -j4_fold)
+    time.sleep(0.5)
+    interpolate(openarm, arm, JointID.J4, -np.pi / 2.0)
+    time.sleep(2.5)
+
+
+def run_calibration(canport, robot_version):
+    """Verify, calibrate, and write zero positions for J1 through J7."""
+    mech_limits = MECH_LIM_V2_RIGHT if robot_version == 'v2' else MECH_LIM_V1
+    openarm = connect_arm(canport)
+    arm = openarm.get_arm()
+    try:
+        verify_arm_motors(openarm, arm)
+        openarm.refresh_all()
+        time.sleep(0.05)
+        openarm.recv_all(20000)
+        initial_positions = [motor.get_position() for motor in arm.get_motors()]
+        if len(initial_positions) != 7 or any(
+            not math.isfinite(q) for q in initial_positions
+        ):
+            raise RuntimeError('could not read all seven arm joint positions')
+        positions_text = ', '.join(f'{q:.4f}' for q in initial_positions)
+        print(f'Initial joint positions (rad): {positions_text}')
+
+        openarm.enable_all()
+        time.sleep(0.1)
+        arm.mit_control_all([
+            oa.MITParam(kp, kd, position, 0.0, 0.0)
+            for kp, kd, position in zip(
+                (300, 300, 150, 150, 40, 40, 30),
+                (2.5, 2.5, 2.5, 2.5, 0.8, 0.8, 0.8),
+                initial_positions,
+            )
+        ])
+        openarm.recv_all()
+
+        run_right_sequence(openarm, arm, mech_limits)
+
+        openarm.disable_all()
+        openarm.recv_all()
+        openarm.set_zero_all()
+        openarm.recv_all()
+        print('[DONE] Wrote zero position to arm motors J1-J7.')
+    finally:
+        openarm.disable_all()
+        openarm.recv_all()
+        print('[INFO] Arm motors disabled.')
+
+
+def main():
+    """Parse calibration options and run the procedure."""
+    parser = argparse.ArgumentParser(
+        description='Seven-motor OpenArm zero-position calibration'
+    )
+    parser.add_argument('--canport', default='can0')
+    parser.add_argument('--arm-side', choices=('right_arm',), default='right_arm')
+    parser.add_argument('--robot-version', choices=('v1', 'v2'), default='v2')
+    args = parser.parse_args()
+
+    print(f'Calibrating {args.arm_side} ({args.robot_version}) on {args.canport}')
+    run_calibration(args.canport, args.robot_version)
+
+
+if __name__ == '__main__':
+    main()

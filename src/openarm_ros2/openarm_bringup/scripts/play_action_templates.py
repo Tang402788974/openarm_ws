@@ -26,9 +26,17 @@ def point_time(grid_time_us):
     return seconds, microseconds * 1000
 
 
-def playback_time(grid_time_us):
+def playback_time(grid_time_us, playback_time_scale=1.0):
     point_time(grid_time_us)
-    return point_time(grid_time_us + STARTUP_RAMP_US)
+    if (
+        isinstance(playback_time_scale, bool)
+        or not isinstance(playback_time_scale, (int, float))
+        or not math.isfinite(playback_time_scale)
+        or playback_time_scale <= 0
+    ):
+        raise ValueError('playback time scale must be a positive finite number')
+    scaled_grid_time_us = round(grid_time_us * playback_time_scale)
+    return point_time(scaled_grid_time_us + STARTUP_RAMP_US)
 
 
 def clip_positions(positions):
@@ -80,7 +88,13 @@ def load_action_model(path):
     return joint_names, templates
 
 
-def play_templates(joint_names, templates, ros_arguments, clip_to_urdf_limits):
+def play_templates(
+    joint_names,
+    templates,
+    ros_arguments,
+    clip_to_urdf_limits,
+    playback_time_scale,
+):
     import rclpy
     from control_msgs.action import FollowJointTrajectory
     from rclpy.action import ActionClient
@@ -119,7 +133,7 @@ def play_templates(joint_names, templates, ros_arguments, clip_to_urdf_limits):
                     else:
                         point.positions = positions
                     point.time_from_start.sec, point.time_from_start.nanosec = playback_time(
-                        sample['grid_time_us']
+                        sample['grid_time_us'], playback_time_scale
                     )
                     goal.trajectory.points.append(point)
 
@@ -162,9 +176,12 @@ def play_templates(joint_names, templates, ros_arguments, clip_to_urdf_limits):
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Play action_model.json templates in simulation')
+    parser = argparse.ArgumentParser(
+        description='Play action_model.json templates through the right arm controller'
+    )
     parser.add_argument('action_model_file')
     parser.add_argument('--clip-to-urdf-limits', action='store_true')
+    parser.add_argument('--playback-time-scale', type=float, default=1.0)
     arguments, ros_arguments = parser.parse_known_args()
     joint_names, templates = load_action_model(arguments.action_model_file)
 
@@ -173,6 +190,7 @@ def main():
         templates,
         ros_arguments,
         arguments.clip_to_urdf_limits,
+        arguments.playback_time_scale,
     )
 
 

@@ -36,6 +36,7 @@ if(BUILD_TESTING)
   # a copyright and license is added to all source files
   set(ament_cmake_cpplint_FOUND TRUE)
   ament_add_pytest_test(test_play_action_templates test/test_play_action_templates.py)
+  ament_add_pytest_test(test_openarm_right_arm_launch test/test_openarm_right_arm_launch.py)
   ament_lint_auto_find_test_dependencies()
 endif()
 

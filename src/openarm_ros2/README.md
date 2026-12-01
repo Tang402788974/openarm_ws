@@ -26,7 +26,7 @@ ros2 launch openarm_bringup openarm.right_arm.launch.py use_fake_hardware:=true 
   action_model_file:=/path/to/action_model.json
 ```
 
-假硬件模式还会启动动作模板播放器，因此需要提供有效的动作模型 JSON。模型必须包含弧度单位、J1–J7 顺序以及 T01、T02、T03 三个动作模板。传感器项目的 `gen_action_model` 可生成该文件；具体转换步骤见传感器仓库的 `src/sensor_ws/README.md`。生成的动作模型在完成坐标映射和机械限位验证前仅供仿真使用，不要用于驱动真机。
+提供 `action_model_file` 后，launch 会按 T01、T02、T03 顺序播放动作模板。`use_fake_hardware:=true` 时驱动假硬件，RViz 显示仿真关节状态；`use_fake_hardware:=false` 时驱动真机，RViz 跟随电机反馈。动作模型必须包含弧度单位、J1–J7 顺序以及三个动作模板。传感器项目的 `gen_action_model` 可生成该文件；具体转换步骤见传感器仓库的 `src/sensor_ws/README.md`。由传感器数据生成的模型在完成坐标映射和机械限位验证前仅用于仿真，不要用于驱动真机。
 
 ## 真机
 
@@ -53,7 +53,8 @@ openarm-can-cli -i can0 discover
 
 ```bash
 ros2 launch openarm_bringup openarm.right_arm.launch.py \
-  use_fake_hardware:=false can_interface:=can0 can_fd:=true
+  use_fake_hardware:=false can_interface:=can0 can_fd:=true \
+  action_model_file:=/path/to/validated_action_model.json
 ```
 
 ### CAN-FD 网卡配置示例

@@ -62,6 +62,13 @@ class PlayActionTemplatesTest(unittest.TestCase):
         self.assertEqual(self.playback_time(0), (1, 0))
         self.assertEqual(self.playback_time(6530123), (7, 530123000))
 
+    def test_scales_template_duration_without_scaling_the_startup_ramp(self):
+        self.assertEqual(self.playback_time(1000000, 15.0), (16, 0))
+
+    def test_rejects_nonpositive_playback_time_scale(self):
+        with self.assertRaisesRegex(ValueError, 'playback time scale'):
+            self.playback_time(1000000, 0.0)
+
     def test_rejects_samples_with_wrong_joint_count(self):
         templates = [
             {
